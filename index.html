@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>D20 骰子對戰：實體數字面版 V5</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: linear-gradient(180deg, #eef2ff 0%, #f8fafc 45%, #f1f5f9 100%);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .dice-container {
+      width: 100%;
+      height: 270px;
+      position: relative;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 50% 35%, rgba(255,255,255,.98), rgba(241,245,249,.92) 62%, rgba(226,232,240,.92));
+      border-radius: 0.9rem;
+      border: 1px solid #dbe3ef;
+    }
+    .dice-container canvas {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    .dice-container::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      border-radius: inherit;
+      box-shadow: inset 0 0 0 0 rgba(79,70,229,0);
+      transition: box-shadow .2s ease;
+    }
+    .dice-container.is-rolling::after {
+      box-shadow: inset 0 0 0 4px rgba(79,70,229,.28), 0 0 28px rgba(79,70,229,.16);
+      animation: arenaPulse .55s ease-in-out infinite alternate;
+    }
+    @keyframes arenaPulse {
+      from { opacity: .55; }
+      to { opacity: 1; }
+    }
+    .result-tag {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      min-width: 3.2rem;
+      padding: .15rem .7rem;
+      border-radius: 999px;
+      background: rgba(255,255,255,.88);
+      box-shadow: 0 4px 14px rgba(15,23,42,.12);
+      font-size: 2rem;
+      line-height: 1.15;
+      font-weight: 900;
+      color: #0f172a;
+      text-align: center;
+      z-index: 10;
+      backdrop-filter: blur(5px);
+    }
+    .player-card {
+      transition: transform .2s ease, opacity .2s ease, box-shadow .2s ease;
+    }
+    .player-card:not(.eliminated):hover {
+      transform: translateY(-2px);
+    }
+    .eliminated {
+      opacity: .55;
+      filter: grayscale(.65);
+    }
+    .rolling-label {
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      padding: .25rem .65rem;
+      border-radius: 999px;
+      background: rgba(15,23,42,.82);
+      color: white;
+      font-size: .8rem;
+      font-weight: 700;
+      letter-spacing: .06em;
+      z-index: 10;
+    }
+    button:disabled, input:disabled {
+      cursor: not-allowed;
+      opacity: .55;
+    }
+    /* 固定採用一列最多兩位玩家，避免 WebGL 畫布被四欄版面壓縮。 */
+    .game-grid-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.5rem;
+      width: 100%;
+      max-width: 1080px;
+      margin-inline: auto;
+    }
+    @media (min-width: 760px) {
+      .game-grid-layout {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .dice-container {
+        height: 300px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="p-4 sm:p-6">
+  <main class="mx-auto w-full max-w-6xl">
+    <header class="mb-6 text-center">
+      <p class="mb-2 text-sm font-bold tracking-[.22em] text-indigo-600">D20 BATTLE ARENA</p>
+      <h1 class="text-3xl font-black text-slate-800 sm:text-5xl">D20 淘汰對決</h1>
+      <p class="mt-3 text-sm text-slate-600 sm:text-base">下注、擲骰、瓜分底池；每一個三角面都有真正貼在骰面上的 1～20 數字。</p>
+    </header>
+
+    <section class="mb-6 grid gap-3 rounded-2xl border border-slate-200 bg-white/90 p-4 shadow-lg backdrop-blur sm:grid-cols-4">
+      <div>
+        <p class="text-xs font-bold uppercase tracking-wider text-slate-500">回合</p>
+        <p id="round-display" class="text-2xl font-black text-slate-800">1</p>
+      </div>
+      <div>
+        <p class="text-xs font-bold uppercase tracking-wider text-slate-500">底池</p>
+        <p id="pot-display" class="text-2xl font-black text-amber-600">0</p>
+      </div>
+      <div>
+        <p class="text-xs font-bold uppercase tracking-wider text-slate-500">存活玩家</p>
+        <p id="alive-display" class="text-2xl font-black text-emerald-600">4</p>
+      </div>
+      <div class="flex items-center justify-start sm:justify-end">
+        <button id="next-round-btn" type="button" class="hidden w-full rounded-xl bg-indigo-600 px-4 py-3 font-bold text-white shadow hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-200 sm:w-auto">
+          下一回合
+        </button>
+        <button id="animation-test-btn" type="button" class="rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-3 font-bold text-indigo-700 shadow-sm hover:bg-indigo-100 focus:outline-none focus:ring-4 focus:ring-indigo-200 sm:ml-2">
+          測試動畫
+        </button>
+        <button id="reset-btn" type="button" class="rounded-xl border border-slate-300 bg-white px-4 py-3 font-bold text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-slate-200 sm:ml-2">
+          重新開始
+        </button>
+      </div>
+    </section>
+
+    <div id="status" class="mb-6 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 font-semibold text-indigo-900" role="status" aria-live="polite">
+      請設定下注額並按下「投擲」；也可以先按「測試動畫」。
+    </div>
+
+    <section id="game-grid" class="game-grid-layout"></section>
+
+    <noscript>
+      <p class="mt-6 rounded-xl bg-red-50 p-4 font-bold text-red-700">此遊戲需要啟用 JavaScript。</p>
+    </noscript>
+  </main>
+
+  <script>
+    'use strict';
+
+    const INITIAL_CHIPS = 1000;
+    const DEFAULT_BET = 100;
+    const ROLL_DURATION_MS = 2400;
+
+    const playerTemplates = [
+      { id: 0, name: '玩家 1', color: 0xff4d4d, bg: 'bg-red-50', border: 'border-red-200' },
+      { id: 1, name: '玩家 2', color: 0x4d79ff, bg: 'bg-blue-50', border: 'border-blue-200' },
+      { id: 2, name: '玩家 3', color: 0x31c96b, bg: 'bg-green-50', border: 'border-green-200' },
+      { id: 3, name: '玩家 4', color: 0xf2c500, bg: 'bg-yellow-50', border: 'border-yellow-200' }
+    ];
+
+    let players = [];
+    let diceInstances = new Map();
+    let results = [];
+    let pot = 0;
+    let round = 1;
+    let phase = 'rolling'; // rolling | roundEnd | gameOver
+    let animationFrameId = null;
+    let diceResizeObserver = null;
+
+    const gameGrid = document.getElementById('game-grid');
+    const statusEl = document.getElementById('status');
+    const potDisplay = document.getElementById('pot-display');
+    const roundDisplay = document.getElementById('round-display');
+    const aliveDisplay = document.getElementById('alive-display');
+    const nextRoundBtn = document.getElementById('next-round-btn');
+    const resetBtn = document.getElementById('reset-btn');
+    const animationTestBtn = document.getElementById('animation-test-btn');
+
+    function createInitialPlayers() {
+      return playerTemplates.map(template => ({
+        ...template,
+        bet: DEFAULT_BET,
+        chips: INITIAL_CHIPS,
+        alive: true,
+        rolled: false,
+        lastRoll: null,
+        pendingRoll: null
+      }));
+    }
+
+    function setStatus(message, tone = 'info') {
+      const toneClasses = {
+        info: 'border-indigo-100 bg-indigo-50 text-indigo-900',
+        success: 'border-emerald-100 bg-emerald-50 text-emerald-900',
+        warning: 'border-amber-100 bg-amber-50 text-amber-900',
+        error: 'border-red-100 bg-red-50 text-red-900'
+      };
+      statusEl.className = `mb-6 rounded-xl border px-4 py-3 font-semibold ${toneClasses[tone] || toneClasses.info}`;
+      statusEl.textContent = message;
+    }
+
+    function updateScoreboard() {
+      potDisplay.textContent = String(pot);
+      roundDisplay.textContent = String(round);
+      aliveDisplay.textContent = String(players.filter(player => player.alive).length);
+      nextRoundBtn.classList.toggle('hidden', phase !== 'roundEnd');
+    }
+
+
+    function createFaceNumberTexture(number, renderer) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+
+      ctx.clearRect(0, 0, 256, 256);
+      ctx.beginPath();
+      ctx.arc(128, 128, 102, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.96)';
+      ctx.fill();
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = 'rgba(15,23,42,0.88)';
+      ctx.stroke();
+
+      const text = String(number);
+      const fontSize = number >= 10 ? 104 : 122;
+      ctx.font = `900 ${fontSize}px Arial, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(text, 128, 136);
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.encoding = THREE.sRGBEncoding;
+      texture.minFilter = THREE.LinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.generateMipmaps = true;
+      texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy?.() || 1, 8);
+      texture.needsUpdate = true;
+      return texture;
+    }
+
+    function calculateFaceRestRotation(instance, value) {
+      const faceIndex = Math.max(0, Math.min(19, Number(value) - 1));
+      const normal = instance.faceNormals[faceIndex].clone().normalize();
+      const sourceUp = instance.faceUps[faceIndex].clone().normalize();
+      const sourceRight = sourceUp.clone().cross(normal).normalize();
+
+      // 攝影機略高於骰子，所以目標法線也稍微朝上，正面數字會完整面向玩家。
+      const targetNormal = new THREE.Vector3(0, 0.10, 1).normalize();
+      const targetUp = new THREE.Vector3(0, 1, 0)
+        .addScaledVector(targetNormal, -new THREE.Vector3(0, 1, 0).dot(targetNormal))
+        .normalize();
+      const targetRight = targetUp.clone().cross(targetNormal).normalize();
+
+      const sourceMatrix = new THREE.Matrix4().makeBasis(sourceRight, sourceUp, normal);
+      const targetMatrix = new THREE.Matrix4().makeBasis(targetRight, targetUp, targetNormal);
+      const sourceQuaternion = new THREE.Quaternion().setFromRotationMatrix(sourceMatrix).invert();
+      const targetQuaternion = new THREE.Quaternion().setFromRotationMatrix(targetMatrix);
+      const resultQuaternion = targetQuaternion.multiply(sourceQuaternion);
+      const resultEuler = new THREE.Euler().setFromQuaternion(resultQuaternion, 'XYZ');
+
+      return { x: resultEuler.x, y: resultEuler.y, z: resultEuler.z };
+    }
+
+    function setDiceResultFace(instance, value) {
+      instance.restRotation = calculateFaceRestRotation(instance, value);
+      instance.targetValue = value;
+    }
+
+    function renderUI() {
+      disposeDiceInstances();
+      gameGrid.innerHTML = '';
+
+      players.forEach(player => {
+        const isDisabled = !player.alive || player.rolled || phase !== 'rolling';
+        const resultText = player.alive
+          ? (player.lastRoll ?? '?')
+          : '淘汰';
+
+        const card = document.createElement('article');
+        card.className = `player-card ${player.bg} ${player.border} rounded-2xl border-2 p-4 shadow-lg ${player.alive ? '' : 'eliminated'}`;
+        card.innerHTML = `
+          <div class="mb-3 flex items-start justify-between gap-3">
+            <div>
+              <h2 class="text-xl font-black text-slate-800">${player.name}</h2>
+              <p class="mt-1 text-sm font-semibold text-slate-600">籌碼：<span id="chips-${player.id}">${player.chips}</span></p>
+            </div>
+            <span class="rounded-full px-2.5 py-1 text-xs font-black ${player.alive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}">
+              ${player.alive ? (player.rolled ? '已投擲' : '等待投擲') : '已淘汰'}
+            </span>
+          </div>
+
+          <div id="container-${player.id}" class="dice-container" aria-label="${player.name} 的 D20 骰子">
+            <div id="result-${player.id}" class="result-tag">${resultText}</div>
+            <div id="rolling-${player.id}" class="rolling-label hidden">ROLLING</div>
+          </div>
+
+          <label for="bet-${player.id}" class="mt-4 block text-sm font-bold text-slate-700">下注籌碼</label>
+          <div class="mt-2 flex gap-2">
+            <input
+              type="number"
+              id="bet-${player.id}"
+              value="${Math.min(player.bet, Math.max(player.chips, 0))}"
+              min="1"
+              max="${Math.max(player.chips, 1)}"
+              step="1"
+              inputmode="numeric"
+              class="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-100"
+              ${isDisabled ? 'disabled' : ''}
+            >
+            <button
+              type="button"
+              id="button-${player.id}"
+              class="rounded-xl bg-slate-800 px-4 py-2 font-bold text-white shadow hover:bg-slate-900 focus:outline-none focus:ring-4 focus:ring-slate-200"
+              aria-label="${player.name} 投擲 D20"
+              ${isDisabled ? 'disabled' : ''}
+            >
+              ${player.rolled ? '已投擲' : '投擲'}
+            </button>
+          </div>
+        `;
+        gameGrid.appendChild(card);
+
+        const rollButton = card.querySelector(`#button-${player.id}`);
+        if (rollButton) {
+          rollButton.addEventListener('click', () => rollDice(player.id));
+        }
+      });
+
+      if (typeof THREE === 'undefined') {
+        setStatus('Three.js 載入失敗。請確認網路連線，或將 Three.js 改為本機檔案。', 'error');
+      } else {
+        players.filter(player => player.alive).forEach(player => initDice(player));
+      }
+
+      updateScoreboard();
+    }
+
+    function setDiceRestPose(instance, timestamp = performance.now()) {
+      const t = timestamp * 0.001;
+      instance.group.rotation.set(
+        instance.restRotation.x + Math.sin(t * 0.85 + instance.idleOffset) * 0.055,
+        instance.restRotation.y + Math.sin(t * 0.65 + instance.idleOffset * 1.3) * 0.085,
+        instance.restRotation.z + Math.sin(t * 0.72 + instance.idleOffset * 0.7) * 0.025
+      );
+      instance.group.position.set(
+        0,
+        Math.sin(t * 1.3 + instance.idleOffset) * 0.035,
+        0
+      );
+      instance.group.scale.setScalar(1);
+      instance.shadow.scale.setScalar(1);
+      instance.shadow.material.opacity = 0.16;
+    }
+
+    function initDice(player) {
+      const container = document.getElementById(`container-${player.id}`);
+      if (!container) return;
+
+      const rect = container.getBoundingClientRect();
+      const width = Math.max(Math.round(rect.width), 240);
+      const height = Math.max(Math.round(rect.height), 240);
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
+      const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(width, height, false);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      container.appendChild(renderer.domElement);
+
+      const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+      keyLight.position.set(4, 7, 6);
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0x9fc5ff, 0.8);
+      rimLight.position.set(-5, 2, 4);
+      scene.add(rimLight);
+      scene.add(new THREE.AmbientLight(0xffffff, 0.48));
+
+      let geometry = new THREE.IcosahedronGeometry(1.45, 0);
+      if (geometry.index) geometry = geometry.toNonIndexed();
+
+      // 每一個三角面使用略有差異的明暗，避免均勻二十面體旋轉時看起來像靜止圖片。
+      const position = geometry.getAttribute('position');
+      const colors = [];
+      const baseColor = new THREE.Color(player.color);
+      const faceCount = position.count / 3;
+      for (let face = 0; face < faceCount; face += 1) {
+        const faceColor = baseColor.clone();
+        const lightnessShift = [-0.16, -0.08, 0.02, 0.10, 0.18][face % 5];
+        const hueShift = [-0.025, -0.012, 0, 0.012, 0.025][face % 5];
+        faceColor.offsetHSL(hueShift, 0, lightnessShift);
+        for (let vertex = 0; vertex < 3; vertex += 1) {
+          colors.push(faceColor.r, faceColor.g, faceColor.b);
+        }
+      }
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+      const material = new THREE.MeshPhongMaterial({
+        vertexColors: true,
+        flatShading: true,
+        shininess: 65,
+        specular: 0xffffff,
+        side: THREE.DoubleSide
+      });
+
+      const group = new THREE.Group();
+      group.rotation.set(0.42, 0.58, 0.08);
+      scene.add(group);
+
+      const mesh = new THREE.Mesh(geometry, material);
+      group.add(mesh);
+
+      const edgeGeometry = new THREE.EdgesGeometry(geometry, 1);
+      const edgeMaterial = new THREE.LineBasicMaterial({
+        color: 0x172033,
+        transparent: true,
+        opacity: 0.78
+      });
+      const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+      mesh.add(edges);
+
+      // 將 1～20 做成真正貼在三角面上的 3D 圓牌。
+      // 它們是骰子群組的一部分，會跟著骰子一起旋轉，不是浮在畫面上的 Sprite。
+      const faceNumberGeometry = new THREE.CircleGeometry(0.225, 48);
+      const faceNumberMeshes = [];
+      const faceNumberMaterials = [];
+      const faceNumberTextures = [];
+      const faceNormals = [];
+      const faceUps = [];
+      const localForward = new THREE.Vector3(0, 0, 1);
+      const localUp = new THREE.Vector3(0, 1, 0);
+
+      for (let faceIndex = 0; faceIndex < faceCount; faceIndex += 1) {
+        const a = new THREE.Vector3().fromBufferAttribute(position, faceIndex * 3);
+        const b = new THREE.Vector3().fromBufferAttribute(position, faceIndex * 3 + 1);
+        const c = new THREE.Vector3().fromBufferAttribute(position, faceIndex * 3 + 2);
+        const center = a.clone().add(b).add(c).divideScalar(3);
+        const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+        if (normal.dot(center) < 0) normal.negate();
+
+        const labelQuaternion = new THREE.Quaternion().setFromUnitVectors(localForward, normal);
+        const labelUp = localUp.clone().applyQuaternion(labelQuaternion).normalize();
+        const texture = createFaceNumberTexture(faceIndex + 1, renderer);
+        const numberMaterial = new THREE.MeshBasicMaterial({
+          map: texture,
+          transparent: true,
+          alphaTest: 0.08,
+          side: THREE.FrontSide,
+          depthTest: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2
+        });
+        const numberMesh = new THREE.Mesh(faceNumberGeometry, numberMaterial);
+        numberMesh.position.copy(center).addScaledVector(normal, 0.028);
+        numberMesh.quaternion.copy(labelQuaternion);
+        numberMesh.renderOrder = 3;
+        group.add(numberMesh);
+
+        faceNormals.push(normal.clone());
+        faceUps.push(labelUp);
+        faceNumberTextures.push(texture);
+        faceNumberMaterials.push(numberMaterial);
+        faceNumberMeshes.push(numberMesh);
+      }
+
+      const shadowGeometry = new THREE.CircleGeometry(1.12, 48);
+      const shadowMaterial = new THREE.MeshBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false
+      });
+      const shadow = new THREE.Mesh(shadowGeometry, shadowMaterial);
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.position.y = -1.68;
+      scene.add(shadow);
+
+      camera.position.set(0, 0.55, 5.4);
+      camera.lookAt(0, 0, 0);
+
+      diceInstances.set(player.id, {
+        scene,
+        camera,
+        renderer,
+        container,
+        group,
+        mesh,
+        geometry,
+        material,
+        edges,
+        edgeGeometry,
+        edgeMaterial,
+        faceNumberGeometry,
+        faceNumberMeshes,
+        faceNumberMaterials,
+        faceNumberTextures,
+        faceNormals,
+        faceUps,
+        shadow,
+        shadowGeometry,
+        shadowMaterial,
+        isRolling: false,
+        demoRolling: false,
+        demoStartedAt: 0,
+        lastFrameTime: performance.now(),
+        rollStartedAt: 0,
+        idleOffset: Math.random() * Math.PI * 2,
+        restRotation: {
+          x: 0.42 + player.id * 0.035,
+          y: 0.58 + player.id * 0.07,
+          z: 0.08 - player.id * 0.018
+        },
+        rollStartRotation: new THREE.Euler(0.42, 0.58, 0.08, 'XYZ'),
+        targetValue: null,
+        spinDirection: {
+          x: player.id % 2 === 0 ? 1 : -1,
+          y: player.id < 2 ? 1 : -1,
+          z: player.id === 1 || player.id === 2 ? -1 : 1
+        },
+        spinTurns: {
+          x: 5 + (player.id % 2),
+          y: 7 + (player.id % 3),
+          z: 3 + (player.id % 2)
+        }
+      });
+
+      const createdInstance = diceInstances.get(player.id);
+      if (createdInstance) {
+        setDiceRestPose(createdInstance);
+        diceResizeObserver?.observe(container);
+        // Tailwind CDN 與字型套用後可能改變欄寬，下一幀再校正一次。
+        requestAnimationFrame(() => updateDiceSize(createdInstance));
+      }
+    }
+
+    function updateDiceSize(instance) {
+      if (!instance?.container || !instance?.renderer || !instance?.camera) return;
+      const rect = instance.container.getBoundingClientRect();
+      const width = Math.max(Math.round(rect.width), 1);
+      const height = Math.max(Math.round(rect.height), 1);
+      if (width < 2 || height < 2) return;
+
+      instance.camera.aspect = width / height;
+      instance.camera.updateProjectionMatrix();
+      instance.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      instance.renderer.setSize(width, height, false);
+    }
+
+    function disposeDiceInstances() {
+      diceInstances.forEach(instance => {
+        if (instance.container) diceResizeObserver?.unobserve(instance.container);
+        instance.geometry?.dispose();
+        instance.material?.dispose();
+        instance.edgeGeometry?.dispose();
+        instance.edgeMaterial?.dispose();
+        instance.faceNumberGeometry?.dispose();
+        instance.faceNumberMaterials?.forEach(materialItem => materialItem?.dispose());
+        instance.faceNumberTextures?.forEach(textureItem => textureItem?.dispose());
+        instance.shadowGeometry?.dispose();
+        instance.shadowMaterial?.dispose();
+        instance.renderer?.dispose();
+        instance.renderer?.forceContextLoss?.();
+        const canvas = instance.renderer?.domElement;
+        if (canvas?.parentNode) canvas.parentNode.removeChild(canvas);
+      });
+      diceInstances.clear();
+    }
+
+    function resizeDice() {
+      diceInstances.forEach(instance => updateDiceSize(instance));
+    }
+
+    function animate(timestamp = performance.now()) {
+      animationFrameId = requestAnimationFrame(animate);
+
+      diceInstances.forEach(instance => {
+        instance.lastFrameTime = timestamp;
+
+        if (instance.isRolling || instance.demoRolling) {
+          const activeStart = instance.isRolling ? instance.rollStartedAt : instance.demoStartedAt;
+          const activeDuration = instance.isRolling ? ROLL_DURATION_MS : 1700;
+          const elapsed = Math.max(0, timestamp - activeStart);
+          const progress = Math.min(elapsed / activeDuration, 1);
+
+          // 平滑加速後減速；總旋轉圈數是整數，因此最後一定回到完整、好看的展示角度。
+          const spinProgress = 1 - Math.pow(1 - progress, 3);
+          const tau = Math.PI * 2;
+          const wobbleStrength = Math.sin(progress * Math.PI) * (1 - progress * 0.35);
+
+          const startRotation = instance.rollStartRotation || instance.group.rotation;
+          const baseX = THREE.MathUtils.lerp(startRotation.x, instance.restRotation.x, spinProgress);
+          const baseY = THREE.MathUtils.lerp(startRotation.y, instance.restRotation.y, spinProgress);
+          const baseZ = THREE.MathUtils.lerp(startRotation.z, instance.restRotation.z, spinProgress);
+
+          instance.group.rotation.set(
+            baseX
+              + instance.spinDirection.x * tau * instance.spinTurns.x * spinProgress
+              + Math.sin(elapsed * 0.022 + instance.idleOffset) * 0.18 * wobbleStrength,
+            baseY
+              + instance.spinDirection.y * tau * instance.spinTurns.y * spinProgress
+              + Math.cos(elapsed * 0.019 + instance.idleOffset) * 0.22 * wobbleStrength,
+            baseZ
+              + instance.spinDirection.z * tau * instance.spinTurns.z * spinProgress
+              + Math.sin(elapsed * 0.026) * 0.12 * wobbleStrength
+          );
+
+          const jump = Math.sin(progress * Math.PI);
+          const sideWobble = Math.sin(progress * Math.PI * 4 + instance.idleOffset) * 0.08 * (1 - progress);
+          instance.group.position.set(sideWobble, jump * 0.78, 0);
+          instance.group.scale.setScalar(1 + jump * 0.11);
+
+          instance.shadow.scale.setScalar(1 - jump * 0.34);
+          instance.shadow.material.opacity = 0.16 - jump * 0.09;
+        } else {
+          setDiceRestPose(instance, timestamp);
+        }
+
+        instance.renderer.render(instance.scene, instance.camera);
+      });
+    }
+
+    function testDiceAnimation() {
+      if (diceInstances.size === 0) {
+        setStatus('目前沒有可測試的骰子。', 'warning');
+        return;
+      }
+
+      setStatus('動畫測試：所有骰子正在翻滾；這次不會扣籌碼，也不會產生點數。', 'info');
+      animationTestBtn.disabled = true;
+      const startedAt = performance.now();
+
+      diceInstances.forEach((dice, playerId) => {
+        if (dice.isRolling) return;
+        dice.demoRolling = true;
+        dice.demoStartedAt = startedAt;
+        dice.lastFrameTime = startedAt;
+        dice.rollStartRotation = dice.group.rotation.clone();
+
+        document.getElementById(`container-${playerId}`)?.classList.add('is-rolling');
+      });
+
+      window.setTimeout(() => {
+        diceInstances.forEach((dice, playerId) => {
+          dice.demoRolling = false;
+          if (!dice.isRolling) {
+            setDiceRestPose(dice);
+            document.getElementById(`container-${playerId}`)?.classList.remove('is-rolling');
+          }
+        });
+        animationTestBtn.disabled = false;
+        if (phase === 'rolling') {
+          setStatus('動畫測試完成。現在可以正常下注並投擲。', 'success');
+        }
+      }, 1760);
+    }
+
+    function rollDice(playerId) {
+      if (phase !== 'rolling') return;
+
+      const player = players.find(item => item.id === playerId);
+      const dice = diceInstances.get(playerId);
+      const betInput = document.getElementById(`bet-${playerId}`);
+      const button = document.getElementById(`button-${playerId}`);
+      const rollingLabel = document.getElementById(`rolling-${playerId}`);
+      const diceContainer = document.getElementById(`container-${playerId}`);
+
+      if (!player || !player.alive || player.rolled || !dice || !betInput || !button) return;
+
+      const bet = Number(betInput.value);
+      if (!Number.isInteger(bet) || bet < 1 || bet > player.chips) {
+        setStatus(`${player.name} 的下注額必須是 1 到 ${player.chips} 之間的整數。`, 'error');
+        betInput.focus();
+        return;
+      }
+
+      const value = rollD20Value();
+      player.bet = bet;
+      player.chips -= bet;
+      player.rolled = true;
+      player.pendingRoll = value;
+      pot += bet;
+
+      betInput.disabled = true;
+      button.disabled = true;
+      button.textContent = '擲骰中…';
+      rollingLabel?.classList.remove('hidden');
+      diceContainer?.classList.add('is-rolling');
+      document.getElementById(`chips-${playerId}`).textContent = String(player.chips);
+      updateScoreboard();
+
+      dice.isRolling = true;
+      dice.rollStartRotation = dice.group.rotation.clone();
+      setDiceResultFace(dice, value);
+      dice.rollStartedAt = performance.now();
+      dice.lastFrameTime = dice.rollStartedAt;
+
+      window.setTimeout(() => {
+        dice.isRolling = false;
+        player.lastRoll = value;
+        player.pendingRoll = null;
+        results.push({ id: playerId, value });
+
+        const resultEl = document.getElementById(`result-${playerId}`);
+        if (resultEl) resultEl.textContent = String(value);
+        if (button) button.textContent = '已投擲';
+        rollingLabel?.classList.add('hidden');
+        diceContainer?.classList.remove('is-rolling');
+
+        // 旋轉圈數為整數，停止時回到穩定展示姿勢，不會側成一條線。
+        setDiceRestPose(dice);
+
+        const alivePlayers = players.filter(item => item.alive);
+        const allRolled = alivePlayers.every(item => item.rolled);
+
+        if (allRolled) {
+          phase = 'roundEnd';
+          setStatus('所有玩家都已完成投擲，正在結算本回合…', 'warning');
+          window.setTimeout(endRound, 650);
+        } else {
+          const remaining = alivePlayers.filter(item => !item.rolled).length;
+          setStatus(`${player.name} 擲出 ${value} 點；還有 ${remaining} 位玩家尚未投擲。`, 'info');
+        }
+      }, ROLL_DURATION_MS);
+    }
+
+    function rollD20Value() {
+      if (window.crypto?.getRandomValues) {
+        const buffer = new Uint32Array(1);
+        const limit = Math.floor(0x100000000 / 20) * 20;
+        let value;
+        do {
+          window.crypto.getRandomValues(buffer);
+          value = buffer[0];
+        } while (value >= limit);
+        return (value % 20) + 1;
+      }
+      return Math.floor(Math.random() * 20) + 1;
+    }
+
+    function distributePot(winnerIds) {
+      if (winnerIds.length === 0 || pot <= 0) return;
+
+      const share = Math.floor(pot / winnerIds.length);
+      let remainder = pot % winnerIds.length;
+
+      winnerIds.forEach(id => {
+        const player = players.find(item => item.id === id);
+        if (!player) return;
+        player.chips += share;
+        if (remainder > 0) {
+          player.chips += 1;
+          remainder -= 1;
+        }
+      });
+      pot = 0;
+    }
+
+    function endRound() {
+      const currentResults = results.filter(result => {
+        const player = players.find(item => item.id === result.id);
+        return player?.alive;
+      });
+
+      if (currentResults.length === 0) {
+        phase = 'rolling';
+        setStatus('沒有可結算的結果，請重新投擲。', 'error');
+        renderUI();
+        return;
+      }
+
+      const highest = Math.max(...currentResults.map(item => item.value));
+      const lowest = Math.min(...currentResults.map(item => item.value));
+      const winnerIds = currentResults.filter(item => item.value === highest).map(item => item.id);
+      const lowestIds = currentResults.filter(item => item.value === lowest).map(item => item.id);
+
+      distributePot(winnerIds);
+
+      const allSame = highest === lowest;
+      const eliminatedIds = new Set();
+
+      if (!allSame) {
+        lowestIds.forEach(id => eliminatedIds.add(id));
+      }
+
+      // 下注後籌碼歸零、又沒有贏得底池者，視為破產淘汰。
+      players.forEach(player => {
+        if (player.alive && player.chips <= 0) eliminatedIds.add(player.id);
+      });
+
+      eliminatedIds.forEach(id => {
+        const player = players.find(item => item.id === id);
+        if (player) player.alive = false;
+      });
+
+      const winnerNames = winnerIds.map(id => players.find(item => item.id === id)?.name).filter(Boolean);
+      const eliminatedNames = [...eliminatedIds].map(id => players.find(item => item.id === id)?.name).filter(Boolean);
+      const survivors = players.filter(player => player.alive);
+
+      if (survivors.length <= 1) {
+        phase = 'gameOver';
+        const champion = survivors[0];
+        if (champion) {
+          setStatus(`遊戲結束！${champion.name} 成為冠軍，剩餘籌碼 ${champion.chips}。`, 'success');
+        } else {
+          setStatus('本回合所有玩家同時淘汰，遊戲平手。', 'warning');
+        }
+      } else {
+        phase = 'roundEnd';
+        const winText = winnerNames.length > 1
+          ? `${winnerNames.join('、')} 並列最高點，平分底池`
+          : `${winnerNames[0]} 以 ${highest} 點贏得底池`;
+        const loseText = allSame
+          ? '所有人點數相同，本回合無人因點數淘汰'
+          : `${eliminatedNames.join('、')} 因最低點或破產遭淘汰`;
+        setStatus(`${winText}；${loseText}。`, allSame ? 'warning' : 'success');
+      }
+
+      renderUI();
+    }
+
+    function startNextRound() {
+      if (phase !== 'roundEnd') return;
+      round += 1;
+      results = [];
+      phase = 'rolling';
+
+      players.forEach(player => {
+        player.rolled = false;
+        player.lastRoll = null;
+        player.pendingRoll = null;
+        if (player.alive) {
+          player.bet = Math.min(DEFAULT_BET, player.chips);
+        }
+      });
+
+      setStatus(`第 ${round} 回合開始，請存活玩家下注並投擲。`, 'info');
+      renderUI();
+    }
+
+    function resetGame() {
+      players = createInitialPlayers();
+      results = [];
+      pot = 0;
+      round = 1;
+      phase = 'rolling';
+      setStatus('遊戲已重設。請每位玩家設定下注額並投擲骰子。', 'info');
+      renderUI();
+    }
+
+    if ('ResizeObserver' in window) {
+      diceResizeObserver = new ResizeObserver(entries => {
+        entries.forEach(entry => {
+          const playerId = Number(entry.target.id.replace('container-', ''));
+          const instance = diceInstances.get(playerId);
+          if (instance) updateDiceSize(instance);
+        });
+      });
+    }
+
+    nextRoundBtn.addEventListener('click', startNextRound);
+    resetBtn.addEventListener('click', resetGame);
+    animationTestBtn.addEventListener('click', testDiceAnimation);
+    window.addEventListener('resize', resizeDice);
+    window.addEventListener('beforeunload', () => {
+      if (animationFrameId) cancelAnimationFrame(animationFrameId);
+      disposeDiceInstances();
+    });
+
+    resetGame();
+    animate();
+    requestAnimationFrame(() => requestAnimationFrame(resizeDice));
+    window.setTimeout(resizeDice, 350);
+  </script>
+</body>
+</html>
